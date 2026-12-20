@@ -128,7 +128,11 @@ struct ProfileSettingsView: View {
                     Text("Stored only on this iPhone and used by the cardiovascular and activity calculations.")
                 }
 
-                #if !SIDELOAD
+                #if SIDELOAD
+                Section {
+                    NavigationLink("Home server") { HomeSyncSettings() }
+                }
+                #else
                 Section {
                     Button {
                         importing = true; message = nil

@@ -408,6 +408,9 @@ final class RingSync: ObservableObject {
         defer { Task { await WorkGate.shared.release() } }
         guard WorkCoordinator.shared.available else { return false }
         do {
+            #if SIDELOAD
+            if HomeSync.shared.enabled { HomeSync.shared.disable() }
+            #endif
             try DB.resetWritableStore()
             lastReport = nil; lastSuccessfulSyncAt = nil
             UserDefaults.standard.removeObject(forKey: Self.lastSuccessfulSyncKey)
@@ -759,6 +762,9 @@ final class RingSync: ObservableObject {
                 clearIncompleteSync()
                 dlog("sync", "OK run=\(runID) inserted=\(report.inserted) events=\(report.eventsSynced) cursor=\(report.nextCursor)")
                 status = "Sync complete."
+                #if SIDELOAD
+                HomeSync.shared.kick()
+                #endif
                 return report
             } catch {
                 // the Rust layer packs the diagnostic detail (auth state, missing

@@ -28,6 +28,8 @@
 	<array>
 		<string>bluetooth-central</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Open Health can send saved ring measurements to the home server you enable.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Open Oura connects to your Oura ring over Bluetooth to read your health data on-device.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

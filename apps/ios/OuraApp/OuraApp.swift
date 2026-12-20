@@ -203,6 +203,9 @@ struct SyncView: View {
         } catch { return "That file is not an Open Oura backup. Nothing changed." }
 
         do {
+            #if SIDELOAD
+            if HomeSync.shared.enabled { HomeSync.shared.disable() }
+            #endif
             try DB.resetWritableStore()
             try FileManager.default.copyItem(at: staging, to: DB.url)
             try? FileManager.default.removeItem(at: staging)
@@ -878,6 +881,9 @@ struct RootView: View {
             if phase == .active {
                 requestAutomaticSync()
             } else if phase == .background {
+                #if SIDELOAD
+                HomeSync.shared.suspend()
+                #endif
                 WorkCoordinator.shared.invalidateAnalysis()
             }
         }
@@ -912,6 +918,9 @@ struct RootView: View {
     }
 
     private func requestAutomaticSync() {
+        #if SIDELOAD
+        HomeSync.shared.kick()
+        #endif
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         guard !automaticSyncRequested else { return }
         automaticSyncRequested = true
