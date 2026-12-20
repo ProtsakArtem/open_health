@@ -3,6 +3,7 @@
 
 import hashlib
 import plistlib
+import re
 import stat
 import struct
 import sys
@@ -47,6 +48,24 @@ def inspect_macho(data):
         require(any(name in lib for lib in linked), "missing " + name)
 
 
+def language_asset(info):
+    # Xcode trains the one App Shortcut phrase into per-language NLU resources.
+    path = info.filename.removeprefix(ROOT + "Metadata.appintents/nlu/")
+    if path == info.filename or len(path) > 240:
+        return False
+    if not path:
+        return info.is_dir()
+    if not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/){0,4}(?:[.a-zA-Z0-9_-]+)?", path):
+        return False
+    if info.is_dir():
+        return True
+    return (
+        path.endswith((".lzfse", ".version", ".yaml", ".json", ".plist"))
+        and info.file_size < 2_000_000
+        and not (info.external_attr >> 16) & 0o111
+    )
+
+
 def verify(path, bundle, build=None):
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
@@ -55,15 +74,20 @@ def verify(path, bundle, build=None):
             sum(info.file_size for info in z.infolist()) < 100_000_000,
             "unexpected size",
         )
+        for name in names:
+            if name.startswith(ROOT + "Metadata.appintents/"):
+                print("App Intent resource:", name)
         for info in z.infolist():
             n = info.filename
             require(
                 n in ("Payload/", ROOT)
+                or language_asset(info)
                 or n.startswith(ROOT)
                 and n[len(ROOT) :]
                 in {
                     "Info.plist",
                     "Metadata.appintents/",
+                    "Metadata.appintents/root.ssu.yaml",
                     "Metadata.appintents/extract.actionsdata",
                     "Metadata.appintents/version.json",
                     "Metadata.appintents/shortcutTileData",

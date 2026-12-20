@@ -67,6 +67,8 @@ class Package(unittest.TestCase):
             {"signed": True},
             {"extra": "oura.db"},
             {"extra": "Metadata.appintents/oura.db"},
+            {"extra": "Metadata.appintents/nlu/oura.db"},
+            {"extra": "Metadata.appintents/nlu/../../outside.json"},
             {"extra": "embedded.mobileprovision"},
             {"extra": "Frameworks/lib.dylib"},
             {"extra": "../../outside"},
