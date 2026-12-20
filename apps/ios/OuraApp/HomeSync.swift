@@ -7,6 +7,18 @@ import Darwin
 
 /// Check every DNS answer before each upload, keeping TLS verification on the configured name.
 enum HomeNetwork {
+    /// A slow resolver must not hold the Shortcut past its deadline.
+    static func resolve(_ url: URL) async -> Bool {
+        let answers = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) { stream in
+            _ = Task.detached(priority: .utility) {
+                stream.yield(privateAddressesOnly(url))
+                stream.finish()
+            }
+        }
+        for await answer in answers { return answer }
+        return false
+    }
+
     static func isPrivate(_ bytes: [UInt8]) -> Bool {
         switch bytes.count {
         case 4:
@@ -156,12 +168,14 @@ private struct HomeDelivery: Codable {
     }
 }
 
-/// One foreground uploader. No network operation is awaited by RingSync.
+/// A single sender for the foreground and the explicit Shortcut.
 @MainActor
 final class HomeSync: ObservableObject {
     static let shared = HomeSync()
     @Published private(set) var enabled = UserDefaults.standard.data(forKey: HomeDelivery.key) != nil
     @Published private(set) var status = ""
+    @Published private(set) var lastShortcut = UserDefaults.standard.string(forKey: "home.last-shortcut")
+    private var shortcut: ShortcutWindow?
     private var wifi: NWPathMonitor?
     private var reachable = false
     private var worker: Task<Void, Never>?
@@ -190,9 +204,12 @@ final class HomeSync: ObservableObject {
     }
 
     func disable() {
+        shortcut?.cancel()
         suspend()
         enabled = false
         UserDefaults.standard.removeObject(forKey: HomeDelivery.key)
+        lastShortcut = nil
+        UserDefaults.standard.removeObject(forKey: "home.last-shortcut")
         status = HomeDestination.remove() ? "Uploads disabled." : "Uploads disabled. Could not clear Keychain."
     }
 
@@ -213,6 +230,7 @@ final class HomeSync: ObservableObject {
     func kick() {
         guard enabled, WorkCoordinator.shared.available,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        if let shortcut { shortcut.cancel(); return }
         if wifi == nil {
             status = "Waiting for Wi-Fi…"
             let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
@@ -244,32 +262,73 @@ final class HomeSync: ObservableObject {
         }
     }
 
-    private func send() async {
-        guard !Task.isCancelled, enabled, WorkCoordinator.shared.available else { return }
+    func runShortcut() async -> String {
+        guard enabled else { return "First enable Home server in your profile." }
+        guard shortcut == nil, worker == nil, !WorkCoordinator.shared.available else {
+            return "App or upload already active. Retry later."
+        }
+        guard UIApplication.shared.isProtectedDataAvailable, let target = try? HomeDestination.load(),
+              let progress = try? HomeDelivery.load(), target.id == progress.destinationID else {
+            return "Unlock the iPhone and check the home server settings."
+        }
+        guard target.serial == UserDefaults.standard.string(forKey: "ring.serial") else {
+            return ShortcutRingResult.changed.rawValue
+        }
+        let window = ShortcutWindow()
+        shortcut = window
+        let summary = await window.run { [self] in
+            let ring = await RingSync.shared.syncForShortcut(window, serial: target.serial)
+            guard ring != .changed, window.available else { return ring.summary(uploadComplete: false) }
+            let complete = await send(shortcut: window)
+            return ring.summary(uploadComplete: complete)
+        }
+        shortcut = nil
+        if enabled {
+            lastShortcut = Date().formatted(date: .abbreviated, time: .shortened) + " · " + summary
+            UserDefaults.standard.set(lastShortcut, forKey: "home.last-shortcut")
+            if WorkCoordinator.shared.available { kick() }
+        }
+        return summary
+    }
+
+    func yieldToForeground() async {
+        guard WorkCoordinator.shared.available, let shortcut else { return }
+        shortcut.cancel()
+        await shortcut.waitForCleanup()
+    }
+
+    @discardableResult
+    private func send(shortcut: ShortcutWindow? = nil) async -> Bool {
+        var available: Bool { shortcut?.available ?? WorkCoordinator.shared.available }
+        guard !Task.isCancelled, enabled, available else { return false }
         do {
             let target = try HomeDestination.load()
             var checkpoint = try HomeDelivery.load()
             guard checkpoint.destinationID == target.id else { throw HomeError.invalid }
             let path = DB.url.path
-            guard FileManager.default.fileExists(atPath: path) else { return }
+            guard FileManager.default.fileExists(atPath: path) else { return false }
             status = "Sending saved events…"
-            while !Task.isCancelled, WorkCoordinator.shared.available {
+            while !Task.isCancelled, available {
                 guard target.serial == UserDefaults.standard.string(forKey: "ring.serial") else {
                     status = "The ring changed. Disable uploads and configure a separate source."
-                    return
+                    return false
                 }
                 let start = checkpoint.cursor
                 let pending = checkpoint.pending
                 let id = pending?.id ?? UUID()
-                let result = try await Task.detached(priority: .utility) {
+                let page = Task.detached(priority: .utility) {
                     try HomeReader.page(path: path, serial: target.serial, after: start,
                                         batchID: id, through: pending?.through)
-                }.value
+                }
+                let result = try await withTaskCancellationHandler {
+                    try await page.value
+                } onCancel: { page.cancel() }
                 try Task.checkCancellation()
+                guard available, enabled else { return false }
                 guard let (batch, end) = result else {
                     guard pending == nil else { throw HomeError.invalid }
                     status = "Up to date · " + Date().formatted(date: .abbreviated, time: .shortened)
-                    return
+                    return true
                 }
                 let data = try batch.encoded()
                 let hash = Data(SHA256.hash(data: data))
@@ -280,13 +339,12 @@ final class HomeSync: ObservableObject {
                     checkpoint.pending = .init(id: id, through: end, fingerprint: hash)
                     try checkpoint.commit()
                 }
-                let local = await Task.detached(priority: .utility) {
-                    HomeNetwork.privateAddressesOnly(target.url)
-                }.value
+                let local = await HomeNetwork.resolve(target.url)
                 try Task.checkCancellation()
-                guard local, reachable, WorkCoordinator.shared.available else {
+                guard local, available, enabled, (shortcut != nil || reachable),
+                      target.serial == UserDefaults.standard.string(forKey: "ring.serial") else {
                     status = "Waiting for the private server. Connect to home Wi-Fi and retry."
-                    return
+                    return false
                 }
                 try await HomeTransport().post(data, batch: batch, to: target)
                 try Task.checkCancellation()
@@ -295,7 +353,7 @@ final class HomeSync: ObservableObject {
                 try checkpoint.commit()
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             switch error {
             case HomeError.unauthorized: status = "Upload access denied. Check the server token."
             case HomeError.invalid: status = "Saved source changed. Disable uploads and reconnect."
@@ -303,6 +361,7 @@ final class HomeSync: ObservableObject {
             default: status = "Upload paused. Retry on Wi-Fi or reopen the app."
             }
         }
+        return false
     }
 }
 
@@ -329,7 +388,13 @@ struct HomeSyncSettings: View {
                 }
                 if !sync.status.isEmpty { Text(sync.status).font(.footnote) }
             } footer: {
-                Text("Uploads all saved and new ring measurements, selected raw packets, battery and timing data to your server. No pairing key or profile. Only on Wi-Fi while this app is open. Disabling does not erase server data.")
+                Text("Uploads all saved and new ring measurements, selected raw packets, battery and timing data to your server. No pairing key or profile. Uploads run on Wi-Fi while this app is open or when you run the Shortcut. Disabling does not erase server data.")
+            }
+            if sync.enabled {
+                Section("Shortcuts") {
+                    Text("Add “Sync Now in Background” to a Shortcuts automation. Keep your iPhone unlocked on home Wi-Fi. It briefly checks your paired ring and retries saved uploads. Open this app to finish long transfers.")
+                    if let last = sync.lastShortcut { Text(last).font(.footnote) }
+                }
             }
         }
         .navigationTitle("Home server")

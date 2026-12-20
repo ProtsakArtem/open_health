@@ -66,6 +66,7 @@ class Package(unittest.TestCase):
             {"platform": 7},
             {"signed": True},
             {"extra": "oura.db"},
+            {"extra": "Metadata.appintents/oura.db"},
             {"extra": "embedded.mobileprovision"},
             {"extra": "Frameworks/lib.dylib"},
             {"extra": "../../outside"},

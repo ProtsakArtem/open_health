@@ -72,6 +72,7 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
     private var writeChar: CBCharacteristic?
     private let nameContains: String
     private let preferredPeripheralID: UUID?
+    private let knownPeripheralOnly: Bool
     private let excludedPeripheralIDs: Set<UUID>
     private var scanStartedAt: Date?
 
@@ -112,9 +113,11 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
 
     init(nameContains: String = "Oura",
          preferredPeripheralID: UUID? = nil,
+         knownPeripheralOnly: Bool = false,
          excludedPeripheralIDs: Set<UUID> = []) {
         self.nameContains = nameContains
         self.preferredPeripheralID = preferredPeripheralID
+        self.knownPeripheralOnly = knownPeripheralOnly
         self.excludedPeripheralIDs = excludedPeripheralIDs
         super.init()
         // CoreBluetooth requires a SERIAL queue for delegate callbacks; a concurrent
@@ -122,7 +125,8 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
         // racing service discovery).
         central = CBCentralManager(
             delegate: self,
-            queue: bleQueue)
+            queue: bleQueue,
+            options: knownPeripheralOnly ? [CBCentralManagerOptionShowPowerAlertKey: false] : nil)
     }
 
     /// Scan → connect → discover. Resolves once the write characteristic is ready
@@ -174,6 +178,19 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
     }
 
     private func startScan() {
+        if knownPeripheralOnly {
+            // Shortcuts must never scan, try another ring, or wait for a name advertisement.
+            guard peripheral == nil else { return }
+            guard let id = preferredPeripheralID,
+                  let saved = central.retrievePeripherals(withIdentifiers: [id]).first,
+                  saved.identifier == id else {
+                finishConnect(.failure(BLEError.notFound))
+                closeOnQueue()
+                return
+            }
+            connectToRing(saved)
+            return
+        }
         scanStartedAt = Date()
         lock.lock(); stage = "scanning; no ring advertisement seen yet"; lock.unlock()
         dlog("ble", "scanning (unfiltered, allow duplicates); matching service \(RingUUID.service)")
@@ -317,6 +334,10 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
         guard self.peripheral == nil else { return }
         central.stopScan()
         dlog("ble", "ring matched id=\(peripheral.identifier.uuidString.suffix(12)) rssi=\(RSSI) otherDevices=\(otherDevices.count); connecting")
+        connectToRing(peripheral)
+    }
+
+    private func connectToRing(_ peripheral: CBPeripheral) {
         lock.lock()
         stage = "GATT-connecting to the discovered ring"
         _connectedPeripheralID = peripheral.identifier

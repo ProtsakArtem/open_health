@@ -54,6 +54,7 @@ targets:
       - path: RingSync.swift
       - path: HomeBatch.swift
       - path: HomeSync.swift
+      - path: SyncShortcut.swift
       - path: ProfileSettings.swift
       - path: ModelProgress.swift
       - path: SleepStaging.swift

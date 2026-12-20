@@ -3,6 +3,7 @@ import Security
 import os
 import Darwin
 import UIKit
+import CoreBluetooth
 
 // Shared debug logger for the connect + auth + sync path. View live in Console.app
 // (filter subsystem `md.thomas.openoura`). Stage/progress records replace raw
@@ -309,6 +310,7 @@ final class SyncProgressBridge: SyncProgressListener, @unchecked Sendable {
 /// Orchestrates a sync and exposes progress to the UI.
 @MainActor
 final class RingSync: ObservableObject {
+    static let shared = RingSync()
     @Published var status: String = ""
     @Published var busy = false
     @Published private(set) var exportStatus: String?
@@ -335,6 +337,8 @@ final class RingSync: ObservableObject {
     private var lastProgressAt: Date?
     private var smoothedBytesPerSecond: Double?
     private var lastAutomaticAttemptAt: Date?
+    private var lastShortcutAttemptAt: Date?
+    private var shortcutActive = false
     private var markedIncompleteThisRun = false
     private var paused = false
     private var runID = ""
@@ -363,7 +367,8 @@ final class RingSync: ObservableObject {
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification] {
             lifecycleObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.busy else { return }
+                    // Explicit Shortcut work has its own unlock, link and time guards.
+                    guard let self, self.busy, !self.shortcutActive else { return }
                     WorkCoordinator.shared.beginCleanup()
                     self.pause()
                 }
@@ -400,6 +405,75 @@ final class RingSync: ObservableObject {
                          maxAttempts: resuming ? 3 : 1,
                          source: resuming ? "resume" : "automatic")
     }
+
+    #if SIDELOAD
+    /// A single bounded reconnect to an already known peripheral. No scan, key writes,
+    /// user prompts, retry loop, analysis cancellation or idle timer changes here.
+    func syncForShortcut(_ window: ShortcutWindow, serial: String) async -> ShortcutRingResult {
+        guard !busy, window.available else { return .busy }
+        guard serial == knownSerial else { return .changed }
+        if !hasIncompleteSync && wasRecentlySynced { return .recent }
+        if [lastAutomaticAttemptAt, lastShortcutAttemptAt].contains(where: {
+            guard let attempt = $0 else { return false }
+            return Date().timeIntervalSince(attempt) < 60
+        }) { return .busy }
+        guard CBManager.authorization == .allowedAlways, let id = preferredPeripheralID,
+              let key = Keychain.loadKey(), key.utf8.count == 32, key.allSatisfy({ $0.isHexDigit }) else {
+            return .unavailable
+        }
+        guard await WorkGate.shared.tryAcquire() else { return .busy }
+        defer { Task { await WorkGate.shared.release() } }
+        guard !busy, window.available, serial == knownSerial, id == preferredPeripheralID else { return .busy }
+        busy = true
+        shortcutActive = true
+        lastShortcutAttemptAt = Date()
+        let link = BLETransport(preferredPeripheralID: id, knownPeripheralOnly: true)
+        let reader = RingSession(writer: RingWriter(link))
+        window.abortRing = {
+            reader.cancel(reason: "shortcut stopped")
+            link.abort()
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(ShortcutWindow.ringLimit)) } catch { return }
+            window.abortRing?()
+        }
+        defer {
+            busy = false
+            shortcutActive = false
+            timeout.cancel()
+            window.abortRing = nil
+            link.disconnect()
+        }
+        var started = false
+        do {
+            try await link.connect(timeout: 7)
+            guard window.available, link.connectedPeripheralID == id else { return .unavailable }
+            let frames = link.notifications
+            let inbound = Task {
+                for await frame in frames { reader.pushFrame(data: frame) }
+                reader.cancel(reason: "transport closed")
+            }
+            defer { inbound.cancel() }
+            let progress = SyncProgressBridge { [weak window] _, _, count in
+                guard count > 0, window?.abortRing != nil else { return }
+                UserDefaults.standard.set(true, forKey: Self.syncIncompleteKey)
+            }
+            started = true
+            let report = try await reader.sync(dbPath: DB.url.path, keyHex: key, progress: progress)
+            guard report.serial == serial else { return .changed }
+            connectionIssue = nil
+            lastReport = report
+            let now = Date()
+            lastSuccessfulSyncAt = now
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.lastSuccessfulSyncKey)
+            clearIncompleteSync()
+            status = "Sync complete."
+            return .synced
+        } catch {
+            return started ? .partial : .unavailable
+        }
+    }
+    #endif
 
     func resetLocalDatabase() async -> Bool {
         pause()

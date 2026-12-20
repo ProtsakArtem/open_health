@@ -63,6 +63,11 @@ def verify(path, bundle, build=None):
                 and n[len(ROOT) :]
                 in {
                     "Info.plist",
+                    "Metadata.appintents/",
+                    "Metadata.appintents/extract.actionsdata",
+                    "Metadata.appintents/version.json",
+                    "Metadata.appintents/shortcutTileData",
+                    "Metadata.appintents/AssistantIntentsProviderSummary.plist",
                     "OuraApp",
                     "Assets.car",
                     "PkgInfo",
@@ -73,6 +78,10 @@ def verify(path, bundle, build=None):
                 "unexpected IPA entry " + n,
             )
             require(not stat.S_ISLNK(info.external_attr >> 16), "symlink in IPA")
+        if build and int(build) >= 1003:
+            actions = ROOT + "Metadata.appintents/extract.actionsdata"
+            require(actions in names and b"Sync Now in Background" in z.read(actions),
+                    "missing background sync App Intent")
         require(z.testzip() is None, "CRC mismatch")
         p = plistlib.loads(z.read(ROOT + "Info.plist"))
         expected = {

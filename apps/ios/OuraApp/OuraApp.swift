@@ -818,7 +818,7 @@ struct RootView: View {
     @State private var isRefreshingSummary = false
     @State private var automaticSyncRequested = false
     @State private var reloadPending = false
-    @StateObject private var ring = RingSync()
+    @StateObject private var ring = RingSync.shared
     @StateObject private var modelProgress = ModelProgress()
     private func f(_ v: Double?, _ fallback: String = "–") -> String {
         v.map { "\(Int($0))" } ?? fallback
@@ -926,6 +926,9 @@ struct RootView: View {
         automaticSyncRequested = true
         Task {
             defer { automaticSyncRequested = false }
+            #if SIDELOAD
+            await HomeSync.shared.yieldToForeground()
+            #endif
             _ = await ring.syncAutomaticallyIfNeeded()
             if WorkCoordinator.shared.available { load(force: true, clearCurrent: false) }
         }
