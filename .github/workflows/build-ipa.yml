@@ -1,0 +1,94 @@
+name: Open Health IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/sideload]
+    paths-ignore: ['docs/**', '**.md', '.github/workflows/promote-ipa.yml', 'tools/sideload/release.py', 'tools/sideload/update.sh', 'tools/sideload/test_release.py']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sideload-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      BUNDLE_ID: io.github.protsakartem.openhealth
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare device and simulator toolchains
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustc -V
+          echo "BUILD=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: sideload-v1-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'apps/ios/build-xcframework.sh') }}
+      - name: Compile OuraCore and generate Swift bindings
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          bash apps/ios/build-xcframework.sh
+          git diff --exit-code -- Cargo.lock
+      - name: Save compiled dependencies before the Xcode steps
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Generate project and archive unsigned iPhone Release
+        working-directory: apps/ios/OuraApp
+        run: |
+          plutil -replace CFBundleDisplayName -string "Open Health" Info.plist
+          xcodegen generate --spec project-ci.yml
+          xcodebuild archive -quiet -project OuraApp.xcodeproj -scheme OuraApp \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OpenHealth.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" CURRENT_PROJECT_VERSION="$BUILD" \
+            MARKETING_VERSION="0.1.$BUILD" SWIFT_ACTIVE_COMPILATION_CONDITIONS=SIDELOAD
+      - name: Inspect device app and package IPA
+        run: |
+          APP="$RUNNER_TEMP/OpenHealth.xcarchive/Products/Applications/OuraApp.app"
+          plutil -lint "$APP/Info.plist"
+          lipo -info "$APP/OuraApp"
+          otool -L "$APP/OuraApp"
+          python3 tools/sideload/notices.py > "$APP/ThirdPartyNotices.txt"
+          mkdir Payload dist
+          cp -R "$APP" Payload/
+          zip -qry dist/OpenHealth.ipa Payload
+          python3 tools/sideload/verify.py dist/OpenHealth.ipa "$BUNDLE_ID" "$BUILD"
+          (cd dist && shasum -a 256 OpenHealth.ipa | tee OpenHealth.ipa.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenHealth-iphone-${{ github.run_number }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Test iOS app on simulator
+        working-directory: apps/ios/OuraApp
+        run: |
+          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(v["udid"] for k,vs in json.load(sys.stdin)["devices"].items() if "iOS" in k for v in vs if "iPhone" in v["name"]))')
+          xcodebuild test -quiet -project OuraApp.xcodeproj -scheme OuraApp \
+            -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SIDELOAD'
+      - name: Test Rust sync, storage and analysis
+        run: cargo test --locked --workspace --quiet

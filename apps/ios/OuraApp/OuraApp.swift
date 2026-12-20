@@ -500,6 +500,7 @@ struct SyncView: View {
                 SupportRow(icon: "trash", title: "Reset local sync data",
                            detail: "The next sync fetches it again",
                            tint: Obs.alert, disabled: ring.busy) { confirmReset = true }
+                #if !SIDELOAD
                 SupportDivider()
                 SupportRow(icon: "exclamationmark.triangle", title: "Factory-reset the ring",
                            detail: ring.knownSerial == nil
@@ -507,6 +508,7 @@ struct SyncView: View {
                                : "Wipes the ring. Pair it again afterwards",
                            tint: Obs.alert,
                            disabled: ring.busy || ring.knownSerial == nil || !validKey) { confirmWipeRing = true }
+                #endif
             }
             .background(Obs.alert.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Obs.alert.opacity(0.18)))

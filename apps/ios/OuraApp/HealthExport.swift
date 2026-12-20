@@ -34,7 +34,11 @@ final class HealthExport: ObservableObject {
     private var pushing = false
 
     private init() {
+        #if SIDELOAD
+        enabled = false
+        #else
         enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        #endif
     }
 
     static var shareTypes: Set<HKSampleType> {

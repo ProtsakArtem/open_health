@@ -128,6 +128,7 @@ struct ProfileSettingsView: View {
                     Text("Stored only on this iPhone and used by the cardiovascular and activity calculations.")
                 }
 
+                #if !SIDELOAD
                 Section {
                     Button {
                         importing = true; message = nil
@@ -173,6 +174,7 @@ struct ProfileSettingsView: View {
                 } footer: {
                     Text("Exports workouts (and removes ones the ring no longer detects), sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
                 }
+                #endif
             }
             .scrollContentBackground(.hidden)
             .background(Obs.canvas.ignoresSafeArea())
