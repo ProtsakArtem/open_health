@@ -20,7 +20,16 @@ This invocation checks the GitHub artifact digest and the IPA checksum, validate
 
 ## Install and test
 
-Use [SideStore's prerequisites](https://docs.sidestore.io/docs/installation/prerequisites) and [installation instructions](https://docs.sidestore.io/docs/installation/install). On Linux, install usbmuxd and the official iloader. Complete Apple sign-in locally. Do not share passwords, two-factor codes, device pairing files, ring keys, logs or database exports. Verify the developer profile on the phone, enable Developer Mode and finish SideStore's own initial refresh over Wi-Fi with LocalDevVPN. Save the IPA in Files, open SideStore → My Apps → + and choose the IPA. Check the icon and launch the app before pairing.
+Use [SideStore's prerequisites](https://docs.sidestore.io/docs/installation/prerequisites) and [installation instructions](https://docs.sidestore.io/docs/installation/install). On Linux, install usbmuxd and the official iloader. Complete Apple sign-in locally. Do not share passwords, two-factor codes, device pairing files, ring keys, logs or database exports. Verify the developer profile on the phone and enable Developer Mode.
+
+If LocalDevVPN is unavailable in the App Store, SideStore documents a [WireGuard alternative](https://docs.sidestore.io/docs/advanced/alternative). For [SideStore 0.7.0-alpha](https://github.com/SideStore/SideStore/blob/6032424a0e56c1c319762e786099bdd9186a238b/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift#L333-L378) use these steps.
+
+1. Install [WireGuard](https://apps.apple.com/app/wireguard/id1441195209). In SideStore → Settings → User Customizations, export the bundled WireGuard config to Files.
+2. Enable EMProxy (WireGuard) Server in the same menu and restart SideStore.
+3. Import the exported SideStore.conf in WireGuard. Review the local endpoint and single-host route, allow the VPN and enable the SideStore tunnel. This may disconnect another VPN.
+4. With Wi-Fi and the tunnel active, sign in locally in SideStore with the same Apple account and refresh SideStore itself. Check that the signing period renews. This requires testing on the installed version.
+
+Save the IPA in Files, open SideStore → My Apps → + and choose the IPA. Check the icon and launch the app before pairing.
 
 The `SIDELOAD` compilation flag hides the Health import/export controls and the ring factory-reset action. The archive requests no signed entitlements. Standard builds retain their original capabilities. Bluetooth connectivity is independent of HealthKit. Local database reset and backup restore still replace or erase data. Use them only with a validated backup. The optional ML models and LibTorch are excluded.
 
