@@ -2,7 +2,12 @@
 # Review by default. Applying an exact reviewed commit starts CI, never a release.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-test "$(gh api user --jq .login)" = ProtsakArtem
+check_destination() {
+  test "$(gh api --hostname github.com user --jq .login)" = ProtsakArtem
+  # A push URL can differ from the fetch URL, and Git pushes to every push URL.
+  test "$(git remote get-url --push --all origin)" = https://github.com/ProtsakArtem/open_health.git
+}
+check_destination
 test "$(git branch --show-current)" = codex/sideload
 test -z "$(git status --porcelain)"
 test "$(git remote get-url upstream)" = https://github.com/Th0rgal/open_health.git
@@ -23,4 +28,5 @@ if [[ "${1:-}" != --apply || "${2:-}" != "$next" ]]; then
   exit 0
 fi
 git merge --no-ff --no-edit "$next"
+check_destination
 git push origin HEAD:codex/sideload

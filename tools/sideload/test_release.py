@@ -81,6 +81,15 @@ class Package(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.path, bundle, version)
 
+    def test_source_keeps_the_original_app_and_owner(self):
+        feed = release.source({"head_sha": "a" * 40}, self.bundle(), "a" * 64, 12, "test", [])
+        repo = "https://github.com/ProtsakArtem/open_health"
+        self.assertEqual(feed["sourceURL"], repo + "/releases/latest/download/sidestore-source.json")
+        (app,) = feed["apps"]
+        self.assertEqual(app["bundleIdentifier"], "io.github.protsakartem.openhealth")
+        self.assertEqual(app["versions"][0]["downloadURL"],
+                         repo + "/releases/download/ios-0.1.1002/OpenHealth.ipa")
+
     def test_feed_and_rollback(self):
         p = self.bundle()
         run = {"head_sha": "a" * 40}
