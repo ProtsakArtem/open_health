@@ -27,6 +27,103 @@ final class HomeSyncTests: XCTestCase {
         XCTAssertFalse(HomeNetwork.isPrivate([0x20] + [UInt8](repeating: 0, count: 15)))
     }
 
+    func testTailnetAddressRangesAreSeparateFromHomeWiFi() {
+        let inside: [[UInt8]] = [[100, 64, 0, 0], [100, 127, 255, 255]]
+        for address in inside {
+            XCTAssertTrue(HomeNetwork.isTailscale(address))
+            XCTAssertFalse(HomeNetwork.isPrivate(address))
+        }
+        let outside: [[UInt8]] = [[100, 63, 255, 255], [100, 128, 0, 0], [10, 0, 0, 1],
+                                  [192, 168, 0, 1], [203, 0, 113, 1], [], [100, 64, 0]]
+        for address in outside {
+            XCTAssertFalse(HomeNetwork.isTailscale(address))
+        }
+        let prefix: [UInt8] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
+        let zeros = [UInt8](repeating: 0, count: 10)
+        XCTAssertTrue(HomeNetwork.isTailscale(prefix + zeros))
+        XCTAssertTrue(HomeNetwork.isTailscale(prefix + [UInt8](repeating: 0xff, count: 10)))
+        XCTAssertFalse(HomeNetwork.isTailscale(prefix))
+        XCTAssertFalse(HomeNetwork.isTailscale([0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe1] + zeros))
+        XCTAssertFalse(HomeNetwork.isTailscale([0xfd] + [UInt8](repeating: 0, count: 15)))
+    }
+
+    func testAddingAndRemovingTailnetPreservesLegacyDestination() throws {
+        let id = UUID()
+        let token = String(repeating: "x", count: 43)
+        let home = "https://home.invalid:8443/v1/oura"
+        // The previous Keychain record has no tailnetURL. The delivery cursor is tied to its id.
+        let legacy = try JSONSerialization.data(withJSONObject: [
+            "id": id.uuidString, "url": home, "serial": "test-ring", "token": token
+        ])
+        var target = try JSONDecoder().decode(HomeDestination.self, from: legacy)
+        XCTAssertNil(target.tailnetURL)
+        let endpoint = "https://node.tail-example.ts.net/v1/oura"
+        for address in ["https://node.tail-example.ts.net", "https://node.tail-example.ts.net/", endpoint] {
+            try target.setTailnet(address)
+            XCTAssertEqual(target.tailnetURL?.absoluteString, endpoint)
+        }
+        let saved = try JSONEncoder().encode(target)
+        var restored = try JSONDecoder().decode(HomeDestination.self, from: saved)
+        XCTAssertEqual(restored.tailnetURL?.absoluteString, endpoint)
+        try restored.setTailnet(nil)
+        let removed = try JSONDecoder().decode(HomeDestination.self, from: JSONEncoder().encode(restored))
+        XCTAssertNil(removed.tailnetURL)
+        for destination in [target, removed] {
+            XCTAssertEqual(destination.id, id)
+            XCTAssertEqual(destination.serial, "test-ring")
+            XCTAssertEqual(destination.token, token)
+            XCTAssertEqual(destination.url.absoluteString, home)
+        }
+    }
+
+    func testTailnetRejectsInvalidChangesWithoutLosingSavedRoute() throws {
+        var target = try HomeDestination(address: "https://home.invalid",
+                                         token: String(repeating: "x", count: 43), serial: "test-ring")
+        let name = "node.tail-example.ts.net"
+        try target.setTailnet("https://\(name):443/v1/oura")
+        let valid = try XCTUnwrap(target.tailnetURL)
+        XCTAssertEqual(valid.host, name)
+        XCTAssertEqual(valid.path, "/v1/oura")
+        for address in [
+            "http://\(name)", "https://\(name):8443", "https://user:pass@\(name)",
+            "https://\(name)?query=1", "https://\(name)/#fragment", "https://\(name)/rhythm/",
+            "https://\(name)/v1/oura/", "https://\(name)/v1%2Foura", "https://\(name).invalid",
+            "https://home.invalid", "https://100.64.0.1", "https://node.ts.net",
+            "https://node..ts.net", "https://-node.tail-example.ts.net", "https://bad_host.tail-example.ts.net"
+        ] {
+            XCTAssertThrowsError(try target.setTailnet(address), address)
+            XCTAssertEqual(target.tailnetURL, valid)
+        }
+    }
+
+    func testRouteSelectionAndCellularConsent() async throws {
+        var target = try HomeDestination(address: "https://home.invalid",
+                                         token: String(repeating: "x", count: 43), serial: "test")
+        let home = target.url
+        let before = await HomeRoute.select(target) { url, tailnet in
+            XCTAssertFalse(tailnet)
+            return url == home
+        }
+        XCTAssertEqual(before, .wifi(home))
+        XCTAssertEqual(before?.allowsCellular, false)
+        try target.setTailnet("https://ring.tail-example.ts.net")
+        let alias = try XCTUnwrap(target.tailnetURL)
+        let connected = await HomeRoute.select(target) { url, tailnet in
+            XCTAssertEqual(url, alias)
+            return tailnet
+        }
+        XCTAssertEqual(connected, .tailscale(alias))
+        XCTAssertEqual(connected?.allowsCellular, true)
+        let disconnected = await HomeRoute.select(target) { url, tailnet in
+            XCTAssertEqual(url, tailnet ? alias : home)
+            return !tailnet
+        }
+        XCTAssertEqual(disconnected, .wifi(home))
+        XCTAssertEqual(disconnected?.allowsCellular, false)
+        let unavailable = await HomeRoute.select(target) { _, _ in false }
+        XCTAssertNil(unavailable)
+    }
+
     func testReceipt() {
         let batch = HomeBatch(batch_id: UUID().uuidString, events: [], anchors: [])
         let good = Data(#"{"accepted":true,"batch_id":"\#(batch.batch_id)"}"#.utf8)

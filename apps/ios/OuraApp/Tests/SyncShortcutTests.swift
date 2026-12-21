@@ -15,19 +15,22 @@ final class SyncShortcutTests: XCTestCase {
 
     @MainActor
     func testBackgroundWindow() async {
-        XCTAssertTrue(ShortcutWindow.permitsWork(unlocked: true, wifi: true, foreground: false, elapsed: 0))
-        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: false, wifi: true, foreground: false, elapsed: 1))
-        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, wifi: false, foreground: false, elapsed: 1))
-        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, wifi: true, foreground: true, elapsed: 1))
-        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, wifi: true, foreground: false, elapsed: ShortcutWindow.limit))
+        XCTAssertTrue(ShortcutWindow.permitsWork(unlocked: true, networkReady: true, foreground: false, elapsed: 0))
+        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: false, networkReady: true, foreground: false, elapsed: 1))
+        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, networkReady: false, foreground: false, elapsed: 1))
+        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, networkReady: true, foreground: true, elapsed: 1))
+        XCTAssertFalse(ShortcutWindow.permitsWork(unlocked: true, networkReady: true, foreground: false,
+                                                  elapsed: ShortcutWindow.limit))
         XCTAssertLessThan(ShortcutWindow.limit, 30)
         XCTAssertLessThan(ShortcutWindow.ringLimit, ShortcutWindow.limit)
-        let window = ShortcutWindow()
-        var cancelled = false
-        window.abortRing = { cancelled = true }
-        window.cancel()
-        XCTAssertTrue(cancelled)
-        XCTAssertFalse(window.available)
+        for window in [ShortcutWindow(), ShortcutWindow(allowTailnet: true)] {
+            XCTAssertFalse(window.available, "Wait for a usable path before starting Bluetooth")
+            var cancelled = false
+            window.abortRing = { cancelled = true }
+            window.cancel()
+            XCTAssertTrue(cancelled)
+            XCTAssertFalse(window.available)
+        }
     }
 
     func testNoBackgroundTakeoverOfBusyGate() async {

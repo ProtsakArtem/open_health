@@ -5,7 +5,7 @@ import UIKit
 
 struct SyncNowInBackground: AppIntent {
     static let title: LocalizedStringResource = "Sync Now in Background"
-    static let description = IntentDescription("Briefly check your paired ring and send saved measurements to your enabled home server over Wi-Fi. Requires an unlocked iPhone.")
+    static let description = IntentDescription("Briefly check your paired ring and send saved measurements to your enabled home server over home Wi-Fi or configured Tailscale. Requires an unlocked iPhone.")
     static let openAppWhenRun = false
     static let isDiscoverable = true
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
@@ -35,7 +35,7 @@ enum ShortcutRingResult: String {
     func summary(uploadComplete: Bool) -> String {
         if self == .changed { return rawValue }
         return rawValue + (uploadComplete ? " Saved data is up to date on the server."
-                           : " Upload incomplete. Retry on home Wi-Fi.")
+                           : " Upload incomplete. Check home Wi-Fi or Tailscale.")
     }
 }
 
@@ -45,18 +45,24 @@ final class ShortcutWindow {
     static let limit: TimeInterval = 24
     static let ringLimit: TimeInterval = 15
     private let start = ProcessInfo.processInfo.systemUptime
-    private var wifiReady: Bool?
+    private let allowTailnet: Bool
+    private var networkReady: Bool?
+
+    init(allowTailnet: Bool = false) {
+        self.allowTailnet = allowTailnet
+    }
+
     private var stopped = false
     private var operation: Task<String, Never>?
     var abortRing: (() -> Void)?
 
-    static func permitsWork(unlocked: Bool, wifi: Bool, foreground: Bool, elapsed: TimeInterval) -> Bool {
-        unlocked && wifi && !foreground && elapsed >= 0 && elapsed < limit
+    static func permitsWork(unlocked: Bool, networkReady: Bool, foreground: Bool, elapsed: TimeInterval) -> Bool {
+        unlocked && networkReady && !foreground && elapsed >= 0 && elapsed < limit
     }
 
     var available: Bool {
         !stopped && !Task.isCancelled && Self.permitsWork(
-            unlocked: UIApplication.shared.isProtectedDataAvailable, wifi: wifiReady == true,
+            unlocked: UIApplication.shared.isProtectedDataAvailable, networkReady: networkReady == true,
             foreground: UIApplication.shared.applicationState == .active,
             elapsed: ProcessInfo.processInfo.systemUptime - start)
     }
@@ -72,20 +78,23 @@ final class ShortcutWindow {
     }
 
     func run(_ body: @escaping @MainActor () async -> String) async -> String {
-        let wifi = NWPathMonitor(requiredInterfaceType: .wifi)
-        wifi.pathUpdateHandler = { [weak self] path in
+        let monitor = HomeNetwork.monitor(allowTailnet: allowTailnet)
+        monitor.pathUpdateHandler = { [weak self] path in
             let ready = path.status == .satisfied
             Task { @MainActor in
-                self?.wifiReady = ready
+                self?.networkReady = ready
                 if !ready { self?.cancel() }
             }
         }
-        wifi.start(queue: DispatchQueue(label: "home.shortcut.wifi"))
-        defer { wifi.cancel() }
-        for _ in 0..<15 where wifiReady == nil && !Task.isCancelled {
+        monitor.start(queue: DispatchQueue(label: "home.shortcut.network"))
+        defer { monitor.cancel() }
+        for _ in 0..<15 where networkReady == nil && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard available else { return "Keep the iPhone unlocked and connected to home Wi-Fi." }
+        guard available else {
+            return allowTailnet ? "Unlock the iPhone and connect Tailscale or home Wi-Fi."
+                : "Keep the iPhone unlocked and connected to home Wi-Fi."
+        }
         let job = Task { await body() }
         operation = job
         let watchdog = Task {
